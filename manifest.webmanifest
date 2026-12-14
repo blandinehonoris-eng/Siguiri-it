@@ -1,0 +1,9 @@
+{
+  "name": "Siguiri IT Asset Manager",
+  "short_name": "Siguiri IT",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f3f7fc",
+  "theme_color": "#073b82",
+  "description": "Gestion du parc informatique de Siguiri"
+}

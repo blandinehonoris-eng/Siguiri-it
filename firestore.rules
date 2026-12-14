@@ -1,0 +1,73 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    // Rôle de l'utilisateur : document users/{uid} avec le champ role.
+    // Un seul get() par évaluation (limite Firestore : 20 accès par lot d'écritures).
+    // Sans document de rôle, get() échoue et l'accès est refusé.
+    // Premier administrateur : à créer à la main dans la console Firebase (voir README).
+    function role() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role; }
+    function canRead() { return signedIn() && role() in ['admin','technicien','lecture']; }
+    function canWrite() { return signedIn() && role() in ['admin','technicien']; }
+    function isAdmin() { return signedIn() && role() == 'admin'; }
+
+    function validTicket() {
+      let d = request.resource.data;
+      return d.nature in ['preventive','corrective','evolutive','installation','remplacement','retrait']
+        && d.domain in ['materiel','os','logiciel','reseau','securite','peripheriques']
+        && d.priority in ['basse','normale','haute','critique']
+        && d.status in ['ouvert','en_cours','attente_piece','termine','annule']
+        && d.assetLabel is string && d.assetLabel.size() > 0
+        && d.description is string && d.description.size() <= 2000
+        && (!('recurrenceMonths' in d) || d.recurrenceMonths in [0,1,3,6,12]);
+    }
+
+    match /users/{userId} {
+      allow read: if signedIn() && (request.auth.uid == userId || isAdmin());
+      // Un administrateur ne peut pas modifier ni retirer son propre rôle (évite de se verrouiller).
+      allow create, update: if isAdmin() && request.auth.uid != userId
+        && request.resource.data.role in ['admin','technicien','lecture'];
+      allow delete: if isAdmin() && request.auth.uid != userId;
+    }
+    match /assets/{assetId} {
+      allow read: if canRead();
+      allow create, update: if canWrite();
+      allow delete: if isAdmin();
+    }
+    match /maintenance/{ticketId} {
+      allow read: if canRead();
+      allow create, update: if canWrite() && validTicket();
+      allow delete: if isAdmin();
+    }
+    // Historique des affectations : lecture par les rôles autorisés, création par les équipes IT.
+    // Les événements sont immuables pour préserver la traçabilité.
+    match /softwareLicenses/{licenseId} {
+      allow read: if canRead();
+      allow create, update: if canWrite()
+        && request.resource.data.software is string
+        && request.resource.data.software.size() > 0
+        && request.resource.data.software.size() <= 120
+        && request.resource.data.seats is int
+        && request.resource.data.seats > 0
+        && request.resource.data.usedSeats is int
+        && request.resource.data.usedSeats >= 0
+        && request.resource.data.usedSeats <= request.resource.data.seats;
+      allow delete: if isAdmin();
+    }
+    match /assetHistory/{eventId} {
+      allow read: if canRead();
+      allow create: if canWrite()
+        && request.resource.data.assetId is string
+        && request.resource.data.assetId.size() > 0
+        && request.resource.data.action == 'assignment'
+        && request.resource.data.authorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+    match /auditLogs/{logId} {
+      allow read: if signedIn() && role() in ['admin','technicien'];
+      allow create: if canWrite() && request.resource.data.authorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}
